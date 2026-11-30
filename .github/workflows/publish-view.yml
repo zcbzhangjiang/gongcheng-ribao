@@ -1,0 +1,65 @@
+name: 同步免 VPN 查看版
+
+on:
+  schedule:
+    - cron: '3-58/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 发布到 GitHub Pages
+        type: boolean
+        default: true
+
+concurrency:
+  group: report-static-view
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.snapshot.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Capture a consistent public snapshot
+        id: snapshot
+        shell: bash
+        run: |
+          mkdir -p site/view
+          cp .nojekyll index.html sw.js *.ttf pdf-main.txt pdf-worker.txt runtime-*.js site/
+          cp view/index.html view/launch.html view/retire-sw.js site/view/
+          cp view/launch.html site/index.html
+          cp view/retire-sw.js site/sw.js
+          if ! node scripts/sync-reports.mjs site/view/published; then
+            npm install --prefix "$RUNNER_TEMP/ribao-browser" --no-audit --no-fund --ignore-scripts playwright-core@1.56.1
+            export RIBAO_BROWSER_PACKAGE="$RUNNER_TEMP/ribao-browser/node_modules/playwright-core"
+            export RIBAO_CHROME="$(command -v google-chrome)"
+            node scripts/sync-reports.mjs site/view/published
+          fi
+      - uses: actions/upload-pages-artifact@v4
+        if: ${{ steps.snapshot.outputs.changed == 'true' && (github.event_name == 'schedule' || inputs.publish) }}
+        with:
+          path: site
+
+  deploy:
+    if: ${{ needs.build.outputs.changed == 'true' && (github.event_name == 'schedule' || inputs.publish) }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish verified snapshot
+        id: deployment
+        uses: actions/deploy-pages@v4

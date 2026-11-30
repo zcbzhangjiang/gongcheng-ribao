@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>现场日报台</title>
+<script>
+const viewer=new URL('./view/',location.href);
+const day=new URLSearchParams(location.search).get('day');
+if(/^\d{4}-\d{2}-\d{2}$/.test(day||''))viewer.searchParams.set('day',day);
+location.replace(viewer.href);
+</script>
+<p><a href="./view/">打开日报查看版</a></p>
+<p><a href="https://xc-ribao-team-data.charles200209.chatgpt.site/ribao/">打开编辑版（需 VPN）</a></p>
