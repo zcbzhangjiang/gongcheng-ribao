@@ -114,7 +114,7 @@
      <section class="card stack upload-card"><h2>导入专业日报</h2><label>选择本地文件 <input id="files" type="file" multiple accept=".xls,.xlsx,.csv,.pdf,.docx"></label><p class="small">提交成功后，团队成员重新打开即可查看。支持 Excel、CSV、文字版 PDF 和 Word（.docx），可一次选择多份。扫描件请先识别文字。</p><div class="actions"><button type="button" class="primary" id="import-btn">生成图文日报</button><button type="button" class="quiet" id="template-btn">下载 CSV 模板</button></div></section>
      <section class="card file-manager"><div class="file-heading"><div><h2>当日资料</h2><p class="small" id="file-count"></p></div><button type="button" class="secondary add-files" id="add-files">添加文件</button></div>
       <input type="file" id="more-files" multiple accept=".xls,.xlsx,.csv,.pdf,.docx" hidden><input type="file" id="replacement-file" accept=".xls,.xlsx,.csv,.pdf,.docx" hidden>
-      <ul class="file-list" id="file-list" aria-label="当日文件"></ul><p class="small file-hint">文件变更后，网页分析和新下载的日报会同步更新。</p>
+      <ul class="file-list" id="file-list" aria-label="当日文件"></ul><p class="small file-hint">同步后，团队成员可用编辑密钥下载新导入的原件。历史资料如无下载按钮，可以用“替换”补传原件。</p>
      </section>
     </div>
     <section class="card stack" style="margin-top:14px"><h2>资料日历</h2><div id="archive-days" class="archive-days"></div></section><section class="card stack" style="margin-top:14px"><h2>手动补录工序</h2><form id="manual-form" class="stack"><div class="pair"><label>区域 / 单体 <input name="area" required maxlength="100" placeholder="例如 A 区二层"></label><label>工序 <input name="task" required maxlength="150" placeholder="例如 风管安装"></label></div><div class="pair"><label>累计完成率（%） <input name="progress" type="number" min="0" max="100" step="0.01" placeholder="未知可留空"></label><label>计划完成日 <input name="due" type="date"></label></div><label>备注或制约 <input name="note" maxlength="400" placeholder="例如 材料到场日期待确认"></label><div class="actions"><button class="secondary" type="submit">保存到当日</button></div></form></section>
@@ -1670,11 +1670,16 @@ window.ReportEdits=(()=>{
     if(!element)return [];
     try{return JSON.parse(element.textContent);}catch{return [];}
   }
-  async function request(path,options={}){
+  async function request(path,options={},readFile=false){
     if(navigator.onLine===false)throw Error('当前离线。');
-    const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),path==='index'||path==='unlock'?8000:45000);
+    const timeout=path.startsWith('attachments/')?120000:path==='index'||path==='unlock'?8000:45000;
+    const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),timeout);
     try{
       const res=await fetch(endpoint+'/api/'+path,{...options,cache:'no-store',credentials:'omit',redirect:'error',signal:ctrl.signal});
+      if(readFile&&res.ok){
+        if(res.headers.get('Content-Type')!=='application/octet-stream')throw Error('原件服务响应无效。');
+        return await res.blob();
+      }
       const body=await res.json();
       if(!res.ok){const e=Error(body.error||'团队服务暂时不可用。');e.status=res.status;throw e;}
       const tag=/^(?:W\/)?"([a-f0-9]{32}(?:-\d+)?)"$/i.exec(res.headers.get('ETag')||'')?.[1]||'';
@@ -1716,7 +1721,19 @@ window.ReportEdits=(()=>{
     try{return (await request('records/'+id,{method:'PUT',headers,body:JSON.stringify(item)})).body;}
     catch(e){if(e.status===403){key='';$('team-edit').textContent='输入编辑密钥';}throw e;}
   }
-  return {enabled:!!endpoint,unlocked:()=>!!key,seed,status,bind,put,authenticate,index:async()=>(await request('index')).body.records,read:id=>request('records/'+id)};
+  async function transferFile(day,id,options,readFile=false){
+    await authenticate();
+    try{
+      return await request('attachments/'+day+'/'+id,{...options,headers:{'X-Report-Key':key}},readFile);
+    }catch(e){
+      if(e.status===403){key='';$('team-edit').textContent='输入编辑密钥';}
+      throw e;
+    }
+  }
+  const uploadFile=(day,id,file)=>transferFile(day,id,{method:'PUT',body:file});
+  const downloadFile=(day,id)=>transferFile(day,id,{},true);
+  return {enabled:!!endpoint,unlocked:()=>!!key,seed,status,bind,put,authenticate,uploadFile,downloadFile,
+    index:async()=>(await request('index')).body.records,read:id=>request('records/'+id)};
 })();
 </script>
 <script >// Keep each reported labor measure with its source, scope, and original value.
@@ -2845,6 +2862,18 @@ window.DailyDocuments = (() => {
   }
   function localSnapshot(day) {return {day, rows:saved.days[day]||[], files:saved.files[day]||[],fieldNotes:saved.fieldNotes[day]||[]};}
   const pending=new Map(),conflicts=new Map();
+  function pendingFiles(item,files){
+    const staged={};
+    if(!files)return staged;
+    for(const file of item.files||[]){
+      const id=file.attachment?.id;
+      if(id&&Object.hasOwn(files,id))staged[id]=files[id];
+    }
+    return staged;
+  }
+  async function uploadPendingFiles(day,item,files){
+    for(const [id,file] of Object.entries(pendingFiles(item,files)))await SiteTeam.uploadFile(day,id,file);
+  }
   function adopt(record){
     if(!record)return;
     const id=record.sharedKey;
@@ -2892,18 +2921,26 @@ window.DailyDocuments = (() => {
       const records=await new Promise((ok,fail)=>{const r=db.transaction('reports').objectStore('reports').getAll();r.onsuccess=()=>ok(r.result);r.onerror=()=>fail(r.error);});
       for(const record of records)if(record.sharedKey)adopt(record);
     }
-    for(const id of new Set([...server.keys(),...pending.keys()])){
+    const newest=list.filter(v=>v.key!=='issues'&&v.hasData!==false).map(v=>v.key).sort().at(-1);
+    const ids=new Set([...pending.keys(),...server.keys()]);
+    const order=[...new Set([newest,current,...ids])].filter(id=>ids.has(id));
+    let missed=0;
+    for(const id of order){
       const entry=server.get(id),draft=pending.get(id);
       if(!draft&&versions.get(id)===entry?.tag)continue;
       if(draft&&!SiteTeam.unlocked())continue;
       let tag=entry?.tag,remote;
       if(!draft||tag!==draft.tag){
         if(!entry)remote=id==='issues'?{}:{day:id,files:[],rows:[],fieldNotes:[]};
-          else{const fresh=await SiteTeam.read(id);remote=fresh.body;tag=fresh.tag||tag;}
+        else{
+          try{const fresh=await SiteTeam.read(id);remote=fresh.body;tag=fresh.tag||tag;}
+          catch{missed++;continue;}
+        }
       }
       if(!draft){
         const record={sharedKey:id,item:remote,tag};
         if(db)await changeRecord(id,old=>old?.pending?old:record);else adopt(record);
+        if(id===newest&&takeLatest&&followLatest&&activeView==='overview')selectDay(latestReportDay()||current);
         continue;
       }
       let item=draft.item;
@@ -2914,6 +2951,7 @@ window.DailyDocuments = (() => {
         item=result.item;
       }
       if(!remote||!ReportEdits.equal(remote,item)){
+        await uploadPendingFiles(id,item,draft.attachments);
         try{tag=(await SiteTeam.put(id,item,tag)).tag;}
         catch(e){if(e.status===409)continue;throw e;}
       }
@@ -2921,26 +2959,28 @@ window.DailyDocuments = (() => {
         if(!old?.pending)return old;
         if(old.rev===draft.rev)return {sharedKey:id,item,tag};
         const newer=ReportEdits.merge(id,draft.item,old.item,item,'local').item;
-        return {...old,base:item,item:newer,tag,resolution:null};
+        return {...old,base:item,item:newer,tag,resolution:null,attachments:pendingFiles(newer,old.attachments)};
       });
     }
     const latest=latestReportDay();
     if(takeLatest&&followLatest&&latest)current=latest;
     selectDay(current);if(activeView==='weekly')renderWeek();if(activeView==='issues')renderIssues();
-    if(!pendingStatus())SiteTeam.status('已同步'+(latest?' · 最新日报 '+latest:''));
+    if(missed)reportAvailability(missed+' 份日报暂未同步，可点击刷新重试');
+    else if(!pendingStatus())SiteTeam.status('已同步'+(latest?' · 最新日报 '+latest:''));
   }
   async function refreshShared(takeLatest=false){
     if(!team)return;
     try{await serialized(()=>navigator.locks?navigator.locks.request('daily-report-team-sync',()=>syncShared(takeLatest)):syncShared(takeLatest));}
     catch(e){if(!pending.size)reportAvailability('实时同步暂不可用，可点击刷新重试');else if(pendingStatus()&&e.status)SiteTeam.status('本机资料已保留，团队同步提示：'+e.message);}
   }
-  async function sharedEdit(day,edit){
+  async function sharedEdit(day,edit,attachments){
     await SiteTeam.authenticate();
     if(!db){
       if(!navigator.onLine)throw Error('离线编辑需要浏览器允许本站保存数据。');
       return serialized(async()=>{
         await syncShared(false);
         const next=edit(structuredClone(day==='issues'?saved.issues:localSnapshot(day)));
+        await uploadPendingFiles(day,next,attachments);
         const result=await SiteTeam.put(day,next,versions.get(day));
         adopt({sharedKey:day,item:next,tag:result.tag});refreshAfterChange(day);showPublished();
         SiteTeam.status('已提交团队更新。');
@@ -2948,15 +2988,16 @@ window.DailyDocuments = (() => {
     }
     await changeRecord(day,old=>{
       const before=old?.item||(day==='issues'?saved.issues:localSnapshot(day));
+      const item=edit(structuredClone(before));
       return {sharedKey:day,tag:old?.tag??versions.get(day),base:old?.pending?old.base:before,
-        item:edit(structuredClone(before)),pending:true,rev:crypto.randomUUID()};
+        item,pending:true,rev:crypto.randomUUID(),attachments:pendingFiles(item,{...old?.attachments,...attachments})};
     });
     if(day!=='issues')refreshAfterChange(day);
     changes?.postMessage({day});showPublished();pendingStatus();
     if(navigator.onLine)void refreshShared(false);
   }
-  async function updateDay(day,edit) {
-    if(team)return sharedEdit(day,edit);
+  async function updateDay(day,edit,attachments) {
+    if(team)return sharedEdit(day,edit,attachments);
     await SiteTeam.authenticate();
     if(db){
       const item=await new Promise((resolve,reject)=>{
@@ -3392,7 +3433,8 @@ window.DailyDocuments = (() => {
     $('file-count').textContent=day?day+' · '+list.length+' 份文件':'请选择资料日期';
     $('file-list').innerHTML=list.map(f=>{
       const name=escaped(f.name), disabled=busy?' disabled':'';
-      return `<li class="managed-file"><div class="file-copy"><b>${name}</b><p class="small">${escaped(f.result)}</p></div><div class="file-actions"><button type="button" class="quiet" data-replace="${name}" aria-label="替换 ${name}"${disabled}>替换</button><button type="button" class="quiet remove-file" data-remove="${name}" aria-label="删除 ${name}"${disabled}>删除</button></div></li>`;
+      const download=team&&f.attachment?`<button type="button" class="quiet" data-download="${name}" aria-label="下载原件 ${name}"${disabled}>下载原件</button>`:'';
+      return `<li class="managed-file"><div class="file-copy"><b>${name}</b><p class="small">${escaped(f.result)}</p></div><div class="file-actions">${download}<button type="button" class="quiet" data-replace="${name}" aria-label="替换 ${name}"${disabled}>替换</button><button type="button" class="quiet remove-file" data-remove="${name}" aria-label="删除 ${name}"${disabled}>删除</button></div></li>`;
     }).join('')||'<li class="small">该日期尚无文件，可点击“添加文件”。</li>';
     const days=Object.keys(saved.days).filter(d=>saved.days[d]?.length||saved.files[d]?.length||saved.fieldNotes[d]?.length).sort().reverse();
     $('archive-days').innerHTML=days.map(d=>'<button type="button" class="secondary" data-archive-date="'+escaped(d)+'">'+escaped(d)+' · '+(saved.files[d]?.length||0)+' 份资料</button>').join('')||'<span class="small">导入后可按日期回看。</span>';
@@ -3704,11 +3746,13 @@ window.DailyDocuments = (() => {
     const file=draft.files.find(f=>f.name===target.name);
     if(!file||file.revision!==target.revision)throw Error('该文件已发生变更，请在当前清单重新选择。');
   }
-  function replaceSource(draft,oldName,file,result) {
+  function replaceSource(draft,oldName,file,result,attachment) {
     const remaining=draft.files.filter(f=>f.name!==oldName);
     if(remaining.some(f=>f.name===file.name))throw Error('当天已有另一份同名文件，请选用其他文件名。');
     const pos=draft.files.findIndex(f=>f.name===oldName);
-    remaining.splice(pos<0?remaining.length:pos,0,{name:file.name,result:result.result,detail:result.detail,revision:typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')});
+    const entry={name:file.name,result:result.result,detail:result.detail,revision:typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')};
+    if(attachment)entry.attachment=attachment;
+    remaining.splice(pos<0?remaining.length:pos,0,entry);
     return {...draft,files:remaining,rows:[...draft.rows.filter(r=>r.source!==oldName),...result.rows]};
   }
   async function importFiles(files,mode,target=null) {
@@ -3718,15 +3762,20 @@ window.DailyDocuments = (() => {
     setBusy(true);note('正在本地读取资料…');
     try{
       await SiteTeam.authenticate();
-      const entries=[];
+      const entries=[],attachments={};
       for(const file of files){
-        try{entries.push({file,result:await parseFile(file,day)});}
+        try{
+          const result=await parseFile(file,day);
+          const attachment=team&&file.size?{id:crypto.randomUUID(),size:file.size}:null;
+          if(attachment)attachments[attachment.id]=file;
+          entries.push({file,result,attachment});
+        }
         catch(error){entries.push({file,error:error.message});}
       }
       const errors=[];let successes=0;
       await updateDay(day,draft=>{
         if(target)checkTarget(draft,target);
-        for(const {file,result,error} of entries){
+        for(const {file,result,error,attachment} of entries){
           const existing=draft.files.some(f=>f.name===file.name);
           if(existing && mode==='add'){errors.push(file.name+' 已在清单中，如需更正版请点击“替换”。');continue;}
           if(error){
@@ -3734,10 +3783,10 @@ window.DailyDocuments = (() => {
             if(!existing && !target)draft={...draft,files:[...draft.files,{name:file.name,result:'待处理 · '+error}]};
             continue;
           }
-          draft=replaceSource(draft,target?.name||file.name,file,result);successes++;
+          draft=replaceSource(draft,target?.name||file.name,file,result,attachment);successes++;
         }
         return draft;
-      });
+      },attachments);
       selectDay(day);
       const label=mode==='replace'?'已替换文件':mode==='add'?'已添加 '+successes+' 份文件':'已导入 '+successes+' 份资料';
       const msg=(successes?label+'，当日日报已更新。 ':'')+errors.join(' ')+(storageAvailable?'':' 当前浏览器仅临时保存，请及时导出。');
@@ -3760,9 +3809,24 @@ window.DailyDocuments = (() => {
     }catch(error){note(error.message,true);}
     finally{setBusy(false);}
   }
+  async function downloadSource(button){
+    const day=$('import-day').value;
+    const file=(saved.files[day]||[]).find(item=>item.name===button.dataset.download);
+    if(!file?.attachment)return;
+    button.disabled=true;
+    try{
+      const {id,size}=file.attachment;
+      const blob=pending.get(day)?.attachments?.[id]||await SiteTeam.downloadFile(day,id);
+      if(blob.size!==size)throw Error('文件下载不完整，请重试。');
+      DailyExport.download(blob,file.name);
+      note('已下载原件 '+file.name);
+    }catch(e){note(e.message,true);}
+    finally{button.disabled=false;}
+  }
   $('file-list').addEventListener('click',event=>{
     const btn=event.target.closest('button');
     if(!btn||busy)return;
+    if(btn.dataset.download){void downloadSource(btn);return;}
     if(btn.dataset.replace){
       replaceTarget=fileTarget(btn.dataset.replace);
       if(replaceTarget){$('replacement-file').value='';$('replacement-file').click();}
