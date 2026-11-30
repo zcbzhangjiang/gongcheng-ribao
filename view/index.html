@@ -51,7 +51,6 @@
 #team-edit,#team-dialog,#add-files,.upload-card,#manual-form,#field-form,[data-replace],[data-remove],
 [data-field-edit],[data-field-delete],[data-edit],[data-track],[data-issue],#issue-dialog{display:none!important}
 section:has(> #manual-form),section:has(> #field-form){display:none!important}
-#edit-online{white-space:nowrap}
 </style></head>
 <body>
 <div class="layout">
@@ -69,8 +68,7 @@ section:has(> #manual-form),section:has(> #field-form){display:none!important}
  <div class="content">
   <header class="top"><strong id="header-name">日报总览</strong><span class="local">团队共享</span></header>
   <main class="main">
-   <div id="team-panel" class="team-panel" hidden><div><b>日报资料</b><span id="team-state" role="status">正在读取最新日报…</span></div><div><button type="button" id="team-refresh" class="quiet">刷新</button>
-<a id="edit-online" href="https://xc-ribao-team-data.charles200209.chatgpt.site/ribao/">编辑入口（需 VPN）</a><button type="button" id="team-edit" class="secondary">输入编辑密钥</button></div></div>
+   <div id="team-panel" class="team-panel" hidden><div><b>日报资料</b><span id="team-state" role="status">正在读取最新日报…</span></div><div><button type="button" id="team-refresh" class="quiet">刷新</button><button type="button" id="team-edit" class="secondary">输入编辑密钥</button></div></div>
    <div id="team-conflict" class="card" hidden><b id="conflict-label"></b><p>选择保留哪一方的重叠修改。其他独立改动会自动合并。</p><button type="button" class="secondary" data-choice="local">保留本机重叠修改</button> <button type="button" class="quiet" data-choice="remote">保留团队重叠修改</button></div>
    <section id="live-access" class="card"><p id="live-access-message" role="status">正在读取最新发布的资料…</p></section>
    <section id="overview" class="view" aria-labelledby="report-title">
@@ -121,7 +119,7 @@ section:has(> #manual-form),section:has(> #field-form){display:none!important}
      <section class="card stack upload-card"><h2>导入专业日报</h2><label>选择本地文件 <input id="files" type="file" multiple accept=".xls,.xlsx,.csv,.pdf,.docx"></label><p class="small">提交成功后，团队成员重新打开即可查看。支持 Excel、CSV、文字版 PDF 和 Word（.docx），可一次选择多份。扫描件请先识别文字。</p><div class="actions"><button type="button" class="primary" id="import-btn">生成图文日报</button><button type="button" class="quiet" id="template-btn">下载 CSV 模板</button></div></section>
      <section class="card file-manager"><div class="file-heading"><div><h2>当日资料</h2><p class="small" id="file-count"></p></div><button type="button" class="secondary add-files" id="add-files">添加文件</button></div>
       <input type="file" id="more-files" multiple accept=".xls,.xlsx,.csv,.pdf,.docx" hidden><input type="file" id="replacement-file" accept=".xls,.xlsx,.csv,.pdf,.docx" hidden>
-      <ul class="file-list" id="file-list" aria-label="当日文件"></ul><p class="small file-hint">原始文件和编辑功能可从上方的编辑入口打开。</p>
+      <ul class="file-list" id="file-list" aria-label="当日文件"></ul>
      </section>
     </div>
     <section class="card stack" style="margin-top:14px"><h2>资料日历</h2><div id="archive-days" class="archive-days"></div></section><section class="card stack" style="margin-top:14px"><h2>手动补录工序</h2><form id="manual-form" class="stack"><div class="pair"><label>区域 / 单体 <input name="area" required maxlength="100" placeholder="例如 A 区二层"></label><label>工序 <input name="task" required maxlength="150" placeholder="例如 风管安装"></label></div><div class="pair"><label>累计完成率（%） <input name="progress" type="number" min="0" max="100" step="0.01" placeholder="未知可留空"></label><label>计划完成日 <input name="due" type="date"></label></div><label>备注或制约 <input name="note" maxlength="400" placeholder="例如 材料到场日期待确认"></label><div class="actions"><button class="secondary" type="submit">保存到当日</button></div></form></section>
@@ -1678,7 +1676,7 @@ window.ReportEdits=(()=>{
     try{return JSON.parse(element.textContent);}catch{return [];}
   }
   async function request(path,options={},readFile=false){
-    if(readFile||(options.method&&options.method!=='GET'))throw Error('请打开编辑入口。');
+    if(readFile||(options.method&&options.method!=='GET'))throw Error('当前页面仅供查看。');
     const indexPath=path==='index',key=path.slice('records/'.length);
     if(!indexPath&&(!path.startsWith('records/')||!(/^(issues|\d{4}-\d{2}-\d{2})$/).test(key)))throw Error('资料日期无效。');
     const url=new URL(indexPath?'./published/index.json':'./published/'+key+'.json',location.href);
