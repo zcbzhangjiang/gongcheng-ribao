@@ -107,7 +107,7 @@ section:has(> #manual-form),section:has(> #field-form){display:none!important}
     <div class="import-grid"><section class="card stack"><h2 id="field-form-title">新增现场记录</h2><form id="field-form" class="stack">
       <div class="pair"><label>事项类型<select name="kind"><option>进度制约</option><option>材料到场</option><option>质量整改</option><option>安全检查</option><option>作业交接</option><option>机械设备</option><option>明日计划</option><option>施工记录</option></select></label><label>部位 / 班组<input name="area" maxlength="80"></label></div>
       <label>现场情况和下一步<textarea name="text" maxlength="550" required></textarea></label><div class="pair"><label>责任人 / 单位<input name="owner" maxlength="80"></label><label>落实期限<input name="due" type="date"></label></div>
-      <label>现场照片<input type="file" name="photo" accept="image/jpeg,image/png,image/webp"></label><label class="check-label"><input type="checkbox" name="important">列为领导关注事项</label>
+      <label>上传现场照片<input type="file" name="photo" accept="image/jpeg,image/png,image/webp"></label><label class="check-label"><input type="checkbox" name="important">列为领导关注事项</label>
       <div class="actions"><button class="primary" type="submit">保存记录</button><button id="field-cancel" class="quiet" hidden type="button">取消编辑</button></div>
     </form><p id="field-message" role="status" class="small"></p></section><section class="card stack"><h2>当日记录</h2><div id="field-list" class="stack"></div></section></div>
     <section class="card stack" style="margin-top:14px"><h2>当日照片</h2><div id="field-photos" class="photo-gallery"></div></section>
@@ -2152,6 +2152,11 @@ window.DailyDocuments = (() => {
   const unique=(arr,key)=>[...new Map(arr.map(v=>[key(v),v])).values()];
   const title=r=>(r.task.startsWith(r.area)||/^Sheet\d+$/i.test(r.area)?'':r.area+' ')+r.task;
   const meaningful=s=>s&&s!=='/'&&s!=='—';
+  function reportedStatus(row){
+    const progress=row.progress==null?'':row.progress+'%';
+    const note=row.shifted?'':String(row.note??'').trim();
+    return [progress,meaningful(note)?note:''].filter(Boolean).join('。')||'—';
+  }
   const priority=(r,day)=>{
     let n=r.due===day?40:(r.due<day?10:0);
     if(/未到场|滞后|未达到|设计变更|产能|缺料/.test([r.note,r.precond,r.material].join(' ')))n+=35;
@@ -2245,7 +2250,9 @@ window.DailyDocuments = (() => {
     }
     const agenda=diverse([...late.filter(r=>r.due===day),...gaps.filter(r=>r.due===day),...soon.filter(r=>!r.shifted),...late],7);
     const actions=[];
-    if(agenda.length)actions.push(heading('到期及近期工序'),grid(['节点 / 工序','原报状态及待办','责任 / 出处'],agenda.map(r=>[r.due+'\n'+title(r),(r.progress==null?'完成率待补':r.progress+'%')+'。'+(meaningful(r.note)?r.note+'。':'')+(meaningful(r.precond)?'核实前置：'+r.precond+'。':'请回报剩余量和预计完成日。'),(r.owner||'责任待确认')+'\n'+ref(r)]),[.32,.46,.22]));
+    if(agenda.length)actions.push(heading('到期及近期工序'),grid(['节点 / 工序','原报状态','责任'],agenda.map(r=>[
+      r.due+'\n'+title(r),reportedStatus(r),r.owner||'责任待确认'
+    ]),[.32,.46,.22]));
     if(pace.length)actions.push(heading('近期工效'),{kind:'chart',chart:'pace',title:'未来七天节点工效倍数（重点工序）',items:pace.slice(0,5).map(v=>({s:title(v.r),n:v.ratio}))},
       grid(['工序 / 节点','当日实绩','所需日均','倍数'],pace.map(p=>[title(p.r)+' · '+p.r.due.slice(5),num(p.today)+' '+p.unit,num(p.need)+' '+p.unit+'/天',num(p.ratio)+' 倍']),[.46,.19,.22,.13]),
       small('1 倍表示所需日均量等于当日实绩。所有可计算工序的总量、实绩、节点及倍率见工效测算附表。'));
@@ -2328,7 +2335,7 @@ window.DailyDocuments = (() => {
       {title:'工作面移交与现场记录',sub:'材料、现场证据与来源',blocks:hand}
     ]};
   }
-  return {build};
+  return {build,reportedStatus};
 })();
 </script>
 <script >window.DailyRisk=(()=>{
@@ -2444,10 +2451,10 @@ window.DailyDocuments = (() => {
       if(!group.length||(i===3&&!includePending))return [];
       const level=DailyRisk.levels[i];
       const records=group.map((v,k)=>[DailyRisk.number(i,k),v.name,
-        v.why.replace(/^[·\s]+/,'')+(i===2?'':'\n'+v.action),[v.owner,v.ref].filter(Boolean).join(i===2?' · ':'\n')]);
+        v.why.replace(/^[·\s]+/,'')+(i===2?'':'\n'+v.action),v.owner||'责任待确认']);
       return [{title:level+'清单',sub:group.length+' 项　按当日资料逐项列示',blocks:[
         ...(i===2?[small('已报完工的工序核验验收及移交记录；按当日工效可覆盖节点的工序，次日复核实物量。')]:[]),
-        table(['编号','部位与事项',i===2?'填报依据':'填报依据及跟踪动作','责任方 / 出处'],records,i===2?[.082,.33,.26,.328]:[.083,.30,.405,.212])]}];
+        table(['编号','部位与事项',i===2?'填报依据':'填报依据及跟踪动作','责任方'],records,i===2?[.082,.33,.388,.20]:[.083,.30,.405,.212])]}];
     });
   }
   function daily(full,rows,files,notes,issues=[],includePending=false){
@@ -2476,9 +2483,9 @@ window.DailyDocuments = (() => {
     if(risk.counts.some(Boolean)){
       const tomorrow=offset(day,1);
       const due=rows.filter(r=>r.due===tomorrow&&r.progress!==100);
-      if(due.length)second.push(heading('次日到期工序'),table(['部位与工序','当日报量','现场复核'],due.map(r=>[
-        title(r),r.progress==null?'累计率待补':r.progress+'%',[r.owner||'责任待确认',r.precond&&r.precond!=='/'?'核对'+r.precond:'回报剩余量与交接时间'].join(' · ')
-      ]),[.40,.17,.43]));
+      if(due.length)second.push(heading('次日到期工序'),table(['部位与工序','原报状态','责任'],due.map(r=>[
+        title(r),DailyAnalysis.reportedStatus(r),r.owner||'责任待确认'
+      ]),[.38,.40,.22]));
       if(risk.warnings.length)second.push(small('资料日期核对　'+risk.warnings.join(' ')));
     }else if(actionable)second.push(heading('优先跟踪节点'),{...actionable,rows:actionable.rows.slice(0,3).map(r=>r.map(c=>short(c,96)))});
     const pace=action.find(b=>b.chart==='pace');
@@ -3309,7 +3316,7 @@ window.DailyDocuments = (() => {
     const tasks=report.sections[1].blocks.find(b=>b.kind==='table'&&b.headers[0]==='节点 / 工序');
     if(tasks?.rows.length){
       lines.push('','近期节点');
-      for(const [task,status,owner] of tasks.rows.slice(0,3))lines.push(task.replace('\n',' ')+'：'+status+'　'+owner.split('\n')[0]);
+      for(const [task,status,owner] of tasks.rows.slice(0,3))lines.push(task.replace('\n',' ')+'：'+status+'　'+owner);
     }
     const text=lines.join('\n');
     try{
